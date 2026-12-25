@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { inspectPopover } from './popover-row-check.mjs';
+import { checkPopoverTab } from './popover-tab-check.mjs';
 
 const { chromium } = await import(process.env.POPOVER_PLAYWRIGHT
   ? pathToFileURL(process.env.POPOVER_PLAYWRIGHT).href : 'playwright');
@@ -56,3 +57,42 @@ for (const c of cases) test(c.name, async t => {
     assert.ok(bottom >= -1 && bottom <= 1, 'scrolling should reveal the end of the final row');
   }
 });
+
+const keyboardOptions = {
+  trigger: '#opener', popover: '#panel', target: '#inside', settleMs: 170,
+};
+
+for (const scenario of ['stable', 'delayed-close', 'delayed-focus-loss', 'skips-target']) {
+  test('native popover keyboard handoff: ' + scenario, async t => {
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    await page.route('**/*', route => route.abort());
+    await page.setContent(`
+      <button id="opener" popovertarget="panel">Details</button>
+      <div id="panel" popover><a href="#profile" id="inside" ${scenario === 'skips-target' ? 'tabindex="-1"' : ''}>Profile</a></div>
+      <button id="next">Next</button>
+      <script>
+        const opener = document.querySelector('#opener');
+        const panel = document.querySelector('#panel');
+        const mode = ${JSON.stringify(scenario)};
+        opener.addEventListener('focus', () => {
+          if (!panel.matches(':popover-open')) panel.showPopover();
+        }, {once:true});
+        if (mode === 'delayed-close') {
+          opener.addEventListener('blur', () => setTimeout(() => panel.hidePopover(), 75));
+        }
+        if (mode === 'delayed-focus-loss') {
+          document.querySelector('#inside').addEventListener('focus', () => {
+            setTimeout(() => document.querySelector('#next').focus(), 75);
+          });
+        }
+      </script>`);
+    await page.locator('#opener').focus();
+    const result = await checkPopoverTab(page, keyboardOptions);
+    assert.equal(result.ok, scenario === 'stable');
+    assert.equal(result.entered, scenario !== 'skips-target');
+    assert.equal(result.closed, scenario === 'delayed-close');
+    if (scenario === 'stable') assert.equal(result.active, '#inside');
+    if (scenario === 'delayed-focus-loss') assert.equal(result.left, true);
+  });
+}
